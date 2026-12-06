@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Moving</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=VT323&display=swap">
+<style>
+/* Layout: a single dark arcade screen. Pixel canvas centered, touch pad below. Deliberately single-theme (dark). */
+:root{
+  --bg:#0c0d14; --panel:#161826; --fg:#f1ead8; --muted:#8f8aa3; --accent:#f2a93b; --edge:#2b2e45;
+  --f-pixel:"VT323",ui-monospace,"Courier New",monospace;
+  color-scheme:dark;
+}
+html,body{min-height:100%}
+body{background:var(--bg);color:var(--fg);font-family:var(--f-pixel);font-size:20px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:16px 28px}
+.wrap{max-width:768px;margin:0 auto;display:flex;flex-direction:column;gap:12px;align-items:center}
+canvas{width:100%;max-width:768px;aspect-ratio:4/3;image-rendering:pixelated;image-rendering:crisp-edges;background:#000;border:3px solid var(--fg);border-radius:4px;display:block;touch-action:none}
+.bar{width:100%;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:19px}
+.bar b{color:var(--accent);font-weight:400}
+button{font-family:var(--f-pixel);color:var(--fg);background:var(--panel);border:2px solid var(--edge);border-radius:6px;font-size:20px;cursor:pointer}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.pad{display:flex;justify-content:space-between;align-items:center;width:100%;max-width:520px;gap:16px;user-select:none;-webkit-user-select:none}
+.dpad{display:grid;grid-template-columns:repeat(3,56px);grid-template-rows:repeat(3,56px);gap:4px}
+.dpad button{touch-action:none}
+.dpad .u{grid-column:2;grid-row:1}.dpad .l{grid-column:1;grid-row:2}.dpad .r{grid-column:3;grid-row:2}.dpad .d{grid-column:2;grid-row:3}
+.ab{display:flex;gap:12px}
+.ab button{width:72px;height:72px;border-radius:50%;font-size:26px;touch-action:none}
+.ab .a{background:#3a2a10;border-color:var(--accent);color:var(--accent)}
+@media (hover:hover) and (pointer:fine){.pad{display:none}}
+.note{font-size:17px;color:var(--muted);text-align:center;max-width:62ch;margin:0}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <canvas id="c" width="384" height="288" aria-label="Game screen" tabindex="0"></canvas>
+  <div class="bar"><span><b>Move:</b> arrows or WASD | <b>Talk / OK:</b> Tap screen </span><button id="mute" aria-pressed="false">Sound: on</button></div>
+  <div class="pad" aria-label="Touch controls">
+    <div class="dpad">
+      <button class="u" data-k="up" aria-label="Up">▲</button><button class="l" data-k="left" aria-label="Left">◀</button>
+      <button class="r" data-k="right" aria-label="Right">▶</button><button class="d" data-k="down" aria-label="Down">▼</button>
+    </div>
+    <div class="ab"><button class="a" data-k="ok" aria-label="Talk or OK">A</button></div>
+  </div>
+  <p class="note">A short game based on my oral history interview with my mother, Sheetal.</p>
+</div>
+
+<script>
+/* ================= SETUP ================= */
+const cv=document.getElementById("c"),ctx=cv.getContext("2d");
+ctx.imageSmoothingEnabled=false;
+const W=384,H=288,T=16,MY=32; // map drawn below a 32px HUD
+const FONT='"VT323", ui-monospace, monospace';
+const keys={},pressed={};
+const KEYMAP={ArrowUp:"up",KeyW:"up",ArrowDown:"down",KeyS:"down",ArrowLeft:"left",KeyA:"left",ArrowRight:"right",KeyD:"right",KeyZ:"ok",Space:"ok",Enter:"ok"};
+addEventListener("keydown",e=>{const k=KEYMAP[e.code];if(!k)return;e.preventDefault();if(!keys[k])pressed[k]=true;keys[k]=true;unlockAudio();});
+addEventListener("keyup",e=>{const k=KEYMAP[e.code];if(k)keys[k]=false;});
+document.querySelectorAll(".pad button").forEach(b=>{const k=b.dataset.k;
+  b.addEventListener("pointerdown",e=>{e.preventDefault();if(!keys[k])pressed[k]=true;keys[k]=true;unlockAudio();});
+  ["pointerup","pointerleave","pointercancel"].forEach(ev=>b.addEventListener(ev,()=>keys[k]=false));});
+cv.addEventListener("pointerdown",()=>{pressed.ok=true;unlockAudio();cv.focus();});
+
+/* ================= SOUND ================= */
+let AC=null,muted=false;
+function unlockAudio(){if(AC||muted)return;try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}
+function beep(f=520,d=0.035,v=0.035,type="square"){if(!AC||muted)return;try{const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.value=f;g.gain.value=v;g.gain.exponentialRampToValueAtTime(0.0001,AC.currentTime+d);o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+function jingle(){[523,659,784,1046].forEach((f,i)=>setTimeout(()=>beep(f,0.12,0.04),i*110));}
+const muteBtn=document.getElementById("mute");
+muteBtn.addEventListener("click",()=>{muted=!muted;muteBtn.textContent="Sound: "+(muted?"off":"on");muteBtn.setAttribute("aria-pressed",muted);});
+
+/* ================= MAPS ================= */
+function grid(w,h,fill){const g=[];for(let y=0;y<h;y++){g.push([]);for(let x=0;x<w;x++)g[y].push((x==0||y==0||x==w-1||y==h-1)?"#":fill);}return g;}
+function rect(g,x1,y1,x2,y2,ch){for(let y=y1;y<=y2;y++)for(let x=x1;x<=x2;x++)g[y][x]=ch;}
+function vwall(g,x,door){for(let y=1;y<g.length-1;y++)g[y][x]=(y===door)?".":"#";}
+const SOLID=new Set(["#","k","t","b","s","v","T","h","j","W","q"]);
+
+const PAL={ // tile colors per area
+  india:{floor:"#d8c39a",floor2:"#cdb68a",wall:"#b5553a",wallTop:"#e58a5f",grass:"#4f8a3c",grass2:"#5d9a48",path:"#c9a46a"},
+  usa:{floor:"#8e9bb5",floor2:"#8592ad",wall:"#55607e",wallTop:"#c8cfdf",grass:"#4f8a3c",grass2:"#5d9a48",path:"#a7a7a7"},
+  home:{floor:"#a9784f",floor2:"#9e6f48",wall:"#3e6d6a",wallTop:"#8fc2b9",grass:"#4f8a3c",grass2:"#5d9a48",path:"#a7a7a7"}
+};
+
+function mapIndia(){const g=grid(24,13,".");
+  vwall(g,7,6);vwall(g,14,6);
+  rect(g,15,1,22,11,"g");rect(g,15,6,22,6,"p");g[6][23]="D";
+  rect(g,1,1,3,1,"k");rect(g,2,4,3,5,"t");g[1][6]="h";
+  rect(g,8,1,9,2,"b");rect(g,10,8,12,10,"r");g[1][13]="h";
+  g[2][17]="T";g[9][21]="T";g[3][20]="f";g[9][16]="f";g[10][19]="f";g[4][22]="f";
+  return g;}
+function mapUSA(){const g=grid(24,13,".");
+  vwall(g,9,6);vwall(g,16,6);
+  rect(g,2,2,4,2,"s");rect(g,2,10,4,10,"v");g[0][4]="W";g[0][12]="W";g[0][20]="W";
+  rect(g,11,6,13,7,"t");rect(g,19,2,20,3,"b");g[1][14]="h";g[1][22]="q";
+  rect(g,5,5,7,8,"r");
+  return g;}
+function mapHome(){const g=grid(24,13,".");
+  vwall(g,12,6);rect(g,13,1,22,11,"z");
+  rect(g,2,2,4,2,"s");g[0][6]="W";g[0][9]="W";rect(g,15,3,20,3,"j");rect(g,4,8,7,9,"r");g[1][10]="h";
+  return g;}
+
+/* ================= SPRITES ================= */
+const PEOPLE={
+  sheetal:{hair:"#1b1320",skin:"#b97a52",shirt:"#e2900f",pants:"#6a2c5a",braid:true},
+  mom:{hair:"#2a1d24",skin:"#a96d47",shirt:"#7b3fa0",pants:"#7b3fa0",bun:true},
+  dad:{hair:"#8b8b8b",skin:"#a3683f",shirt:"#ece6d6",pants:"#5b5040",stache:true},
+  friend:{hair:"#140f14",skin:"#c48a60",shirt:"#1f9e8f",pants:"#24385c",braid:true},
+  bf:{hair:"#120c0c",skin:"#9c6440",shirt:"#3e63c9",pants:"#2a2a33"},
+  uncle:{hair:"#2b2b2b",skin:"#a56b44",shirt:"#c8323c",pants:"#3a3a48",stache:true},
+  cousin:{hair:"#1a1216",skin:"#b47852",shirt:"#f0c419",pants:"#30508a"},
+  husband:{hair:"#2a2020",skin:"#9c6440",shirt:"#3e63c9",pants:"#2a2a33",stache:true},
+  kid:{hair:"#140f14",skin:"#b97a52",shirt:"#2fb36b",pants:"#2a3d70",small:true}
+};
+function px(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(Math.round(x),Math.round(y),w,h);}
+function drawPerson(x,y,p,dir,step){ // x,y = top-left of 16x16
+  const s=p.small?2:0, bob=step?1:0;
+  px(x+4,y+17-4,8,2,"rgba(0,0,0,.25)");
+  // legs
+  px(x+4,y+12,3,4-(step===1?1:0),p.pants);px(x+9,y+12,3,4-(step===2?1:0),p.pants);
+  // body
+  px(x+3,y+7+s,10,6-s,p.shirt);px(x+2,y+8+s,1,4-s,p.skin);px(x+13,y+8+s,1,4-s,p.skin);
+  // head
+  const hy=y+1+s-bob*0;
+  px(x+4,hy,8,7,p.skin);
+  px(x+4,hy-1,8,3,p.hair);
+  if(dir==="up"){px(x+4,hy,8,6,p.hair);if(p.braid)px(x+7,hy+6,2,5,p.hair);if(p.bun)px(x+6,hy-3,4,3,p.hair);return;}
+  if(p.bun)px(x+6,hy-3,4,3,p.hair);
+  if(dir==="left"){px(x+10,hy,2,6,p.hair);px(x+5,hy+3,1,1,"#111");if(p.braid)px(x+11,hy+5,2,5,p.hair);}
+  else if(dir==="right"){px(x+4,hy,2,6,p.hair);px(x+10,hy+3,1,1,"#111");if(p.braid)px(x+3,hy+5,2,5,p.hair);}
+  else{px(x+4,hy,1,5,p.hair);px(x+11,hy,1,5,p.hair);px(x+6,hy+3,1,1,"#111");px(x+9,hy+3,1,1,"#111");if(p.stache)px(x+6,hy+5,4,1,p.hair);}
+}
+function drawItem(kind,x,y,t){
+  const f=Math.sin(t/12)>0?0:-1; y+=f;
+  switch(kind){
+    case"letter":px(x+2,y+4,12,8,"#f7f4ec");for(let i=0;i<12;i+=3){px(x+2+i,y+4,2,1,i%6?"#2a4fa3":"#c8323c");px(x+2+i,y+11,2,1,i%6?"#c8323c":"#2a4fa3");}px(x+6,y+6,4,1,"#999");break;
+    case"flour":px(x+4,y+3,8,10,"#efe7d2");px(x+4,y+3,8,2,"#c9b98f");px(x+6,y+7,4,3,"#e2900f");break;
+    case"gown":px(x+4,y+3,8,11,"#1d2b5c");px(x+3,y+3,10,2,"#1d2b5c");px(x+6,y+2,4,2,"#e2c25b");break;
+    case"suitcase":px(x+2,y+5,12,9,"#7a4a26");px(x+6,y+3,4,2,"#3a2412");px(x+2,y+9,12,1,"#3a2412");break;
+    case"paper":px(x+2,y+4,12,9,"#e9e4d6");for(let i=0;i<4;i++)px(x+4,y+6+i*2,8,1,"#888");break;
+    case"brochure":px(x+3,y+3,10,11,"#ffffff");px(x+3,y+3,10,3,"#c8323c");px(x+7,y+8,2,4,"#c8323c");px(x+6,y+9,4,2,"#c8323c");break;
+    case"phone":px(x+5,y+2,6,11,"#222");px(x+6,y+3,4,7,"#7fd0ff");break;
+    case"box":px(x+2,y+5,12,9,"#c79a5b");px(x+2,y+5,12,2,"#a57a3f");px(x+6,y+8,4,2,"#f2d16b");px(x+9,y+10,2,2,"#e0607e");break;
+    case"mail":px(x+2,y+5,12,8,"#d9c7a0");px(x+2,y+5,12,1,"#8a6a3a");px(x+7,y+8,2,2,"#c8323c");break;
+    case"frame":px(x+2,y+1,12,10,"#8a5a2b");px(x+4,y+3,8,6,"#f7f4ec");px(x+5,y+4,6,1,"#888");px(x+7,y+7,2,1,"#c8323c");break;
+    case"badge":px(x+4,y+4,8,10,"#ffffff");px(x+4,y+4,8,2,"#11766f");px(x+6,y+7,4,3,"#b97a52");break;
+    case"spot":if(Math.floor(t/20)%2)px(x+4,y+2,8,8,"rgba(242,169,59,.35)");break;
+  }
+}
+function drawTile(ch,x,y,P,gx,gy){
+  const alt=(gx+gy)%2;
+  const floor=alt?P.floor:P.floor2;
+  switch(ch){
+    case"#":px(x,y,T,T,P.wall);px(x,y,T,4,P.wallTop);px(x,y+T-1,T,1,"rgba(0,0,0,.25)");break;
+    case"W":px(x,y,T,T,P.wall);px(x,y,T,4,P.wallTop);px(x+3,y+5,10,8,"#9fd3ff");px(x+7,y+5,2,8,P.wallTop);break;
+    case"q":px(x,y,T,T,P.wall);px(x,y,T,4,P.wallTop);px(x+5,y+5,6,9,"#222");px(x+6,y+6,4,5,"#7fd0ff");break;
+    case"g":px(x,y,T,T,alt?P.grass:P.grass2);px(x+3,y+5,1,2,"#7cc35d");px(x+10,y+11,1,2,"#7cc35d");break;
+    case"f":px(x,y,T,T,P.grass);px(x+6,y+6,4,4,"#f2a93b");px(x+7,y+7,2,2,"#c8323c");break;
+    case"p":px(x,y,T,T,P.path);px(x+2,y+3,2,1,"rgba(0,0,0,.12)");px(x+11,y+10,2,1,"rgba(0,0,0,.12)");break;
+    case"T":px(x,y,T,T,P.grass);px(x+6,y+10,4,6,"#6b4423");px(x+1,y-2,14,12,"#2f6b2a");px(x+3,y-1,6,4,"#3f8a37");break;
+    case"D":px(x,y,T,T,P.path);px(x+1,y,2,T,"#5a3a1a");px(x+13,y,2,T,"#5a3a1a");px(x+1,y+4,14,2,"#5a3a1a");px(x+1,y+10,14,2,"#5a3a1a");break;
+    case"k":px(x,y,T,T,"#555b66");px(x+2,y+3,5,5,"#2a2a2a");px(x+9,y+3,5,5,"#2a2a2a");px(x+3,y+4,3,3,"#e2652e");break;
+    case"t":px(x,y,T,T,floor);px(x,y+2,T,10,"#8a5a2b");px(x,y+2,T,2,"#a8743c");break;
+    case"b":px(x,y,T,T,floor);px(x,y,T,T-1,"#ece6d6");px(x,y,T,5,"#c8323c");break;
+    case"s":px(x,y,T,T,floor);px(x,y+3,T,11,"#4a6fa5");px(x,y+3,T,4,"#5f85bd");break;
+    case"v":px(x,y,T,T,floor);px(x+1,y+2,14,10,"#222");px(x+2,y+3,12,8,"#3d78c4");break;
+    case"h":px(x,y,T,T,P.wall);px(x,y,T,4,P.wallTop);px(x+1,y+5,14,9,"#6b4423");px(x+2,y+7,3,5,"#c8323c");px(x+6,y+7,3,5,"#2a4fa3");px(x+10,y+7,3,5,"#e2900f");break;
+    case"j":px(x,y,T,T,"#9a9a9a");px(x,y+2,T,10,"#5a3a1a");px(x,y+2,T,2,"#7a5030");px(x+3,y+5,2,2,"#f2d16b");px(x+9,y+6,3,2,"#e0607e");break;
+    case"r":px(x,y,T,T,"#a2324a");px(x+2,y+2,T-4,T-4,"#c65a3a");px(x+6,y+6,4,4,"#f2a93b");break;
+    case"z":px(x,y,T,T,alt?"#8b8b8b":"#858585");break;
+    default:px(x,y,T,T,floor);
+  }
+}
+
+/* ================= STATE ================= */
+let S;
+function freshState(){return{mode:"title",area:null,map:null,objs:[],p:{x:0,y:0,dir:"down",step:0,walk:0},
+  quests:[],flags:{},dialog:null,cut:null,t:0,fade:0,confetti:[]};}
+S=freshState();
+
+function q(id,text){S.quests.push({id,text,done:false});beep(880,0.08,0.04);}
+function done(id){const k=S.quests.find(x=>x.id===id);if(k&&!k.done){k.done=true;jingle();}}
+function isDone(id){const k=S.quests.find(x=>x.id===id);return k&&k.done;}
+function obj(id){return S.objs.find(o=>o.id===id);}
+
+/* ================= DIALOG ================= */
+// lines: strings "Name: text" or {choice:[labels], pick:i=>{}} or {fn:()=>{}}
+function say(lines,cb){S.dialog={lines:lines.slice(),i:0,shown:0,cb,sel:0};}
+function curLine(){const d=S.dialog;return d.lines[d.i];}
+function stepDialog(){
+  const d=S.dialog;let L=curLine();
+  if(L&&L.fn){d.i++;L.fn();if(S.dialog===d)return stepDialog();return;}
+  if(!L){S.dialog=null;d.cb&&d.cb();return;}
+  if(L.choice){
+    if(pressed.up||pressed.left){d.sel=(d.sel+L.choice.length-1)%L.choice.length;beep(400,0.03);}
+    if(pressed.down||pressed.right){d.sel=(d.sel+1)%L.choice.length;beep(400,0.03);}
+    if(pressed.ok){beep(700,0.05);const i=d.sel;d.sel=0;d.i++;d.shown=0;L.pick(i);}
+    return;
+  }
+  const full=textOf(L).length;
+  if(d.shown<full){d.shown+=1.4;if(Math.floor(d.shown)%2===0)beep(L.startsWith&&L.startsWith("Sheetal")?620:480,0.025,0.025);if(pressed.ok)d.shown=full;}
+  else if(pressed.ok){d.i++;d.shown=0;beep(300,0.03);}
+}
+function textOf(L){const m=L.match(/^([A-Za-z ]+): (.*)$/s);return m?m[2]:L;}
+function whoOf(L){const m=L.match(/^([A-Za-z ]+): /);return m?m[1]:null;}
+// insert lines right after current position
+function insert(lines){const d=S.dialog;d.lines.splice(d.i,0,...lines);}
+
+/* ================= AREAS ================= */
+function enter(area){
+  S.area=area;S.objs=[];S.quests=[];S.flags.areaTitle=120;
+  const P=S.p;P.dir="down";
+  if(area==="india"){S.map=mapIndia();P.x=10*T;P.y=5*T;
+    S.objs=[
+      {id:"mom",x:2,y:2,who:"mom",dir:"down",talk:talkMom},
+      {id:"dad",x:5,y:4,who:"dad",dir:"left",talk:talkDad},
+      {id:"flour",x:6,y:2,item:"flour",talk:()=>{if(!S.flags.wantFlour)return say(["A bag of atta (flour)."]);S.flags.hasFlour=true;hide("flour");say(["You picked up the atta."]);}},
+      {id:"letter",x:3,y:4,item:"letter",hidden:true,talk:readLetter},
+      {id:"gown",x:10,y:1,item:"gown",talk:()=>say(["Your graduation gown.",S.flags.letter?"The ceremony is after your flight. You will never get to wear it.":"Graduation is in a few weeks. You studied so hard for this."])},
+      {id:"suit",x:8,y:2,item:"suitcase",talk:packSuitcase},
+      {id:"books",x:13,y:2,item:"paper",talk:()=>say(["Your biochemistry notes. Four years of them.","Sheetal: Four years of biochem. Next comes medical school. I'm going to be a doctor."])},
+      {id:"friend",x:18,y:4,who:"friend",dir:"down",talk:talkFriend},
+      {id:"bf",x:21,y:8,who:"bf",dir:"left",talk:talkBf}
+    ];
+    q("flour","Help Mom with breakfast");
+    say(["Chandigarh, India. A small city close to New Delhi.","Sheetal: Another normal morning in Chandigarh.","Sheetal: Help Mom with breakfast, clean up a little, then off to college."]);
+  }
+  if(area==="usa"){S.map=mapUSA();P.x=6*T;P.y=6*T;
+    S.objs=[
+      {id:"uncle",x:3,y:4,who:"uncle",dir:"down",talk:()=>say(["Uncle: Welcome! The whole family is here now.","Uncle: Take your time. But rent comes every month, beta."])},
+      {id:"cousin",x:6,y:9,who:"cousin",dir:"up",talk:talkCousin},
+      {id:"mom",x:11,y:4,who:"mom",dir:"down",talk:()=>say(isDone("letter2")?["Mom: Thank you, beta. I don't know what we'd do without you."]:["Mom: We had a good life back home. Here we start over.","Mom: Your father has a letter he can't read. Can you help him?"])},
+      {id:"dad",x:14,y:5,who:"dad",dir:"left",talk:talkDadUSA},
+      {id:"paper",x:12,y:6,item:"paper",talk:jobAds},
+      {id:"brochure",x:14,y:2,item:"brochure",talk:()=>say(["A medical school brochure.","Tuition for one year is more than everything your family brought.","Sheetal: We only brought ten thousand dollars. That won't even cover one semester.","You put the brochure away in a drawer."],()=>hide("brochure"))},
+      {id:"phone",x:22,y:2,item:"phone",hidden:true,talk:callCousins},
+      {id:"bed",x:19,y:3,item:"spot",hidden:true,talk:sleep}
+    ];
+    q("job","Find a job");q("letter2","Help Dad with his letter");
+    say(["Your uncle's house in the United States.","Sheetal: Did you see all those families at the airport? Everyone was so happy to see each other.","Sheetal: And everything here is so clean. Look how big these houses are!"]);
+  }
+  if(area==="home"){S.map=mapHome();P.x=6*T;P.y=6*T;
+    S.objs=[
+      {id:"husband",x:3,y:4,who:"husband",dir:"down",talk:()=>say(["Husband: Remember saying goodbye to me at your gate in Chandigarh?","Husband: You didn't know when you would see me again. Seven years later, you came back to marry me."])},
+      {id:"kid",x:8,y:9,who:"kid",dir:"up",talk:()=>say(["Kid: Mom, can we do fireworks for Diwali like you did in India?","Sheetal: It's smaller here, beta. But the whole family will be together.","Sheetal: And you get the best of both worlds. Diwali with the family, and everything you love about growing up here."])},
+      {id:"badge",x:10,y:2,item:"badge",talk:()=>say(["Your work badge: STAFF SCIENTIST.","Sheetal: Associate chemist to staff scientist. It took a lot of years, but I did it."])},
+      {id:"box",x:2,y:6,item:"box",talk:()=>{S.flags.hasBox=true;hide("box");say(["A box of Indian jewelry. Bangles, jhumkas, necklaces.","Take it to the garage."]);}},
+      {id:"table",x:17,y:3,item:"spot",talk:setupStand},
+      {id:"mail",x:9,y:11,item:"mail",talk:openMail},
+      {id:"wall",x:7,y:1,item:"spot",hidden:true,talk:hangDegree}
+    ];
+    q("stand","Set up the jewelry stand");q("degree","Check the old box of mail");
+    say(["Many years later.","Sheetal's home in the United States."]);
+  }
+}
+function hide(id){const o=obj(id);if(o)o.hidden=true;}
+function showObj(id){const o=obj(id);if(o)o.hidden=false;}
+
+/* ---------- India quests ---------- */
+function talkMom(){
+  if(!S.flags.wantFlour){S.flags.wantFlour=true;return say(["Mom: Good morning! Can you bring me the atta from the shelf? Then I'll make rotis before college."]);}
+  if(S.flags.hasFlour&&!isDone("flour")){S.flags.hasFlour=false;done("flour");return say(["Mom: Thank you, beta.","Mom: Oh, your father said a letter came for me. Can you read it? It's on the table."],()=>{showObj("letter");q("letter","Read the letter on the table");});}
+  if(!S.flags.letter)return say(["Mom: The atta is on the shelf by the door."]);
+  return say(["Mom: My brother did this for us. The whole family, together.","Mom: Go say your goodbyes, beta."]);
+}
+function talkDad(){
+  if(!S.flags.letter)return say(["Dad: Another long day of college? Don't forget to eat."]);
+  return say(["Dad: Starting over at my age... We will manage.","Dad: My side of the family is staying here. Your uncles, your aunts. We said goodbye to all of them."]);
+}
+function readLetter(){
+  if(S.flags.letter)return say(["The sponsorship letter."]);
+  say(["It's from the U.S. government.","Your mother's brother has sponsored her on a family visa. The whole family can move to the United States on green cards.","The travel date is before your graduation ceremony.",
+    {choice:["Go with the family","Stay and apply to medical school"],pick:i=>{
+      if(i===1)insert(["You can't choose this. You're included on your parents' case.","Sheetal: Who am I kidding? I don't get a say in this. Where my family goes, I go.",{choice:["Go with the family"],pick:()=>{}}]);
+    }},
+    {fn:()=>{S.flags.letter=true;hide("letter");done("letter");q("pack","Pack your suitcase");q("bye","Say goodbye to your friend and your boyfriend");}},
+    "Sheetal: America? I don't even know what to expect. I've never lived anywhere but here."]);
+}
+function packSuitcase(){
+  if(!S.flags.letter)return say(["Your old suitcase."]);
+  if(isDone("pack"))return say(["The suitcase is packed. It's full."]);
+  say(["One suitcase. What goes in first?",{choice:["My biochem degree papers","Photos of my friends","My graduation gown"],pick:i=>{
+    if(i===2)insert(["The ceremony is after your flight. There's no reason to pack it.","Sheetal: I'm going to miss my own graduation. They'll have to mail my degree to me."]);
+    else insert(["You pack it carefully."]);}},
+    "You fill the rest with clothes. The suitcase barely closes.",{fn:()=>done("pack")}]);
+}
+function talkFriend(){
+  if(!S.flags.letter)return say(["Friend: Want to hang out after class? We could get chaat."]);
+  if(S.flags.byeF)return say(["Friend: Write to me. Promise."]);
+  S.flags.byeF=true;
+  say(["Friend: So it's true. You're really leaving?","Sheetal: I have to. My whole family is going.","Friend: Who am I supposed to sit with in class now?","Sheetal: I know. I'm really going to miss you. You're my best friend.",{fn:checkBye}]);
+}
+function talkBf(){
+  if(!S.flags.letter)return say(["Boyfriend: Hey. See you this evening?"]);
+  if(S.flags.byeB)return say(["Boyfriend: Go. I'll be here."]);
+  S.flags.byeB=true;
+  say(["Boyfriend: When will I see you again?","Sheetal: I don't know...","Sheetal: But I'll call you as soon as I get there. I promise.",{fn:checkBye}]);
+}
+function checkBye(){if(S.flags.byeF&&S.flags.byeB)done("bye");}
+function tryGate(){
+  if(!S.flags.letter)return say(["Mom (from the kitchen): Where are you going? Breakfast first!"]);
+  if(!isDone("pack")||!isDone("bye"))return say(["You're not ready to leave yet."]);
+  cutscene(["The day of the flight.","It's your first time on a plane.","As it goes up, you close your eyes.","Sheetal: Oh my god, we're taking off. Okay. I'm just going to close my eyes."],()=>enter("usa"));
+}
+
+/* ---------- USA quests ---------- */
+function jobAds(){
+  if(isDone("job"))return say(["Today's newspaper."]);
+  say(["The job ads in the newspaper.",{choice:["Research Associate (2+ years U.S. experience)","Technician, circuit board company (will train)","Medical school orientation"],pick:i=>{
+    if(i===1)insert(["You apply. They hire you.","You build circuit boards all day. It's not what you studied.","Sheetal: It's not what I studied, but it's a start. I'm not doing this forever.","Sheetal: Everyone here is so nice. They keep teaching me things, and nobody treats me like an outsider.","A couple of months later, you get a job in your field: associate chemist.",{fn:()=>{done("job");afterUSA();}}]);
+    else insert([i===0?"You don't have U.S. work experience yet. Not this one. Not yet.":"That costs money you don't have. The family needs another paycheck.",{fn:()=>{S.dialog=null;jobAds();}}]);
+  }}]);
+}
+function talkDadUSA(){
+  if(isDone("letter2"))return say(["Dad: You handle all of this now. When did that happen?"]);
+  const J=[["\"Submit documentation verifying your residential address.\"",["They need a bill that shows where we live.","They want to visit our house."],0],
+    ["\"No later than fifteen (15) business days.\"",["We have about three weeks to send it.","We have fifteen months."],0],
+    ["\"The applicant's signature is required in Section 4.\"",["Sign at the very top.","You sign here, Papa, on this line."],1]];
+  const ask=(n)=>{
+    if(n>=J.length)return [ "Dad: Okay. Okay. Now I understand.","Sheetal: It's okay, Papa. Just bring me anything like this and I'll take care of it.","Sheetal: Back home, you and Mom took care of everything. Now it's my turn.",{fn:()=>{done("letter2");afterUSA();}}];
+    const [line,opts,right]=J[n];
+    return ["Dad: What does this part mean?",`The letter says: ${line}`,{choice:opts,pick:i=>{
+      if(i===right)insert(["Dad: Ahh. Okay.",...ask(n+1)]);
+      else insert(["Dad: Hmm, are you sure? Read it again.",...ask(n)]);}}];
+  };
+  say(["Dad: Beta, another letter. All these big English words.",...ask(0)]);
+}
+function talkCousin(){
+  if(!S.flags.night)return say(["Cousin: Big family dinner tonight! Everyone's coming.","Cousin: If you ever feel down, call me, okay?"]);
+  return say(["Cousin: Go call me then! I mean... you know what I mean."]);
+}
+function afterUSA(){
+  if(isDone("job")&&isDone("letter2")&&!S.flags.night){S.flags.night=true;
+    insert(["Night falls.",{fn:()=>{q("call","Some nights are hard. Use the phone.");showObj("phone");}}]);}
+}
+function callCousins(){
+  if(isDone("call"))return say(["The phone."]);
+  say(["Sheetal: Some days I just want to pack up and go back home.",{choice:["Call your cousins","Look up flights to India"],pick:i=>{
+    if(i===1)insert(["You look at the prices. You close the laptop.","Sheetal: No. Everyone I love is here. I'm staying."]);
+    else insert(["Cousin (on the phone): Hey! Can't sleep? Me neither. Tell me everything.","Sheetal: Yeah, I can't sleep either. I really needed to talk to someone tonight."]);}},
+    {fn:()=>{done("call");q("sleep","Go to bed");showObj("bed");}}]);
+}
+function sleep(){
+  cutscene(["For the first couple of years, India is still home.","You work. You buy your first car with your own money.","You make your first real friend here, a coworker who also moved from India.","Seven years later, you go back to India to marry the boy you said goodbye to at the gate.","Sheetal: You know what? This actually feels like home now."],()=>enter("home"));
+}
+
+/* ---------- Home quests ---------- */
+function setupStand(){
+  if(isDone("stand"))return say(["Your little garage shop. Customers come on weekends."]);
+  if(!S.flags.hasBox)return say(["An empty table in the garage. Something should go here."]);
+  done("stand");
+  say(["You lay out the bangles and jhumkas.","Sheetal: My own little business. I never thought I'd actually do this.",{fn:checkEnd}]);
+}
+function openMail(){
+  if(S.flags.mail)return say(["The old box of mail."]);
+  S.flags.mail=true;hide("mail");
+  say(["An old box of mail from your first year in America.","Inside, an envelope from India. Your degree.","BACHELOR OF SCIENCE, BIOCHEMISTRY.","It came by mail after you moved. You never got to walk across the stage.","Sheetal: My degree. I worked so hard for this, and I never even got to walk at my graduation.",{fn:()=>{showObj("wall");S.quests.find(x=>x.id==="degree").text="Hang your degree on the wall";}}]);
+}
+function hangDegree(){
+  if(isDone("degree"))return say(["Your degree."]);
+  const w=obj("wall");w.item="frame";
+  done("degree");confettiBurst();
+  say(["You hang it where everyone can see it.","Husband: Sheetal! Bachelor of Science!","Kid: Yay, Mom! *claps*","It's not the ceremony. But it's a celebration.",{fn:checkEnd}]);
+}
+function checkEnd(){
+  if(isDone("stand")&&isDone("degree")&&!S.flags.end){S.flags.end=true;
+    insert([{fn:()=>{S.dialog=null;setTimeout(()=>ending(),400);}}]);}
+}
+function ending(){
+  cutscene(["Sheetal: If I had stayed in India, I think I'd depend on other people a lot more.","Sheetal: Here, I'm my own person. I make my own decisions.","Sheetal: When I first came, I was so shy and scared. Now? I like who I am.","Would she make the same choice again?","Sheetal: Yeah, I would. I love my life here."],()=>{S.mode="end";});
+}
+
+/* ================= CUTSCENE ================= */
+function cutscene(lines,cb){S.mode="cut";S.cut={lines,i:0,shown:0,cb};}
+function stepCut(){
+  const c=S.cut,L=c.lines[c.i];
+  if(!L){S.mode="map";const cb=c.cb;S.cut=null;cb&&cb();return;}
+  const full=textOf(L).length;
+  if(c.shown<full){c.shown+=1.2;if(Math.floor(c.shown)%3===0)beep(L.startsWith("Sheetal")?620:420,0.025,0.02);if(pressed.ok)c.shown=full;}
+  else if(pressed.ok){c.i++;c.shown=0;beep(300,0.03);}
+}
+
+/* ================= MOVEMENT ================= */
+function solidAt(px_,py_){
+  const gx=Math.floor(px_/T),gy=Math.floor(py_/T);
+  const row=S.map[gy];if(!row)return true;const ch=row[gx];if(ch===undefined)return true;
+  if(SOLID.has(ch))return true;
+  for(const o of S.objs){if(o.hidden)continue;if(o.who&&gx===o.x&&gy===o.y)return true;}
+  return false;
+}
+function canMove(nx,ny){ // feet hitbox 10x6 at bottom of 16x16 sprite
+  const L=nx+3,R=nx+12,Tp=ny+10,B=ny+15;
+  return !solidAt(L,Tp)&&!solidAt(R,Tp)&&!solidAt(L,B)&&!solidAt(R,B);
+}
+function updateMap(){
+  const P=S.p;let dx=0,dy=0;
+  if(keys.left){dx=-1;P.dir="left";}else if(keys.right){dx=1;P.dir="right";}
+  if(keys.up){dy=-1;P.dir="up";}else if(keys.down){dy=1;P.dir="down";}
+  if(dx&&dy){dx*=0.71;dy*=0.71;}
+  const sp=1.6;
+  if(dx&&canMove(P.x+dx*sp,P.y))P.x+=dx*sp;
+  if(dy&&canMove(P.x,P.y+dy*sp))P.y+=dy*sp;
+  if(dx||dy){P.walk++;P.step=Math.floor(P.walk/8)%4===1?1:(Math.floor(P.walk/8)%4===3?2:0);}else P.step=0;
+  // gate
+  const cx=Math.floor((P.x+8)/T),cy=Math.floor((P.y+12)/T);
+  if(S.area==="india"&&cx>=22&&cy===6&&dx>0&&!S.flags.gateMsg){S.flags.gateMsg=1;tryGate();setTimeout(()=>S.flags.gateMsg=0,600);}
+  if(pressed.ok)interact();
+}
+function interact(){
+  const P=S.p;const cx=P.x+8,cy=P.y+12;
+  const off={up:[0,-14],down:[0,14],left:[-14,0],right:[14,0]}[P.dir];
+  const tx=Math.floor((cx+off[0])/T),ty=Math.floor((cy+off[1])/T);
+  let best=null;
+  for(const o of S.objs){if(o.hidden)continue;
+    if(o.x===tx&&o.y===ty){best=o;break;}}
+  if(!best){for(const o of S.objs){if(o.hidden)continue;const d=Math.hypot(o.x*T+8-cx,o.y*T+8-cy);if(d<20){best=o;break;}}}
+  if(best){if(best.who){best.dir={up:"down",down:"up",left:"right",right:"left"}[P.dir];}beep(700,0.04);best.talk();return;}
+  if(S.area==="india"&&tx>=23&&ty===6)tryGate();
+}
+
+/* ================= DRAW ================= */
+function wrap(text,maxW){ctx.font=`16px ${FONT}`;const words=text.split(" ");const out=[];let line="";
+  for(const w of words){const t=line?line+" "+w:w;if(ctx.measureText(t).width>maxW&&line){out.push(line);line=w;}else line=t;}if(line)out.push(line);return out;}
+function text(s,x,y,c="#f1ead8",size=16,align="left"){ctx.font=`${size}px ${FONT}`;ctx.fillStyle=c;ctx.textAlign=align;ctx.textBaseline="top";ctx.fillText(s,x,y);}
+function box(x,y,w,h){px(x,y,w,h,"#000");ctx.strokeStyle="#f1ead8";ctx.lineWidth=2;ctx.strokeRect(x+1,y+1,w-2,h-2);}
+
+function drawMap(){
+  const P=PAL[S.area];
+  px(0,0,W,H,"#000");
+  for(let y=0;y<S.map.length;y++)for(let x=0;x<S.map[y].length;x++)drawTile(S.map[y][x],x*T,MY+y*T,P,x,y);
+  // re-draw tree canopies later for overlap: simple approach fine
+  const drawables=[];
+  for(const o of S.objs){if(o.hidden)continue;
+    if(o.who)drawables.push({y:o.y*T,f:()=>drawPerson(o.x*T,MY+o.y*T-2,PEOPLE[o.who],o.dir,0)});
+    else drawables.push({y:o.y*T-8,f:()=>drawItem(o.item,o.x*T,MY+o.y*T,S.t)});}
+  drawables.push({y:S.p.y,f:()=>drawPerson(S.p.x,MY+S.p.y-2,PEOPLE.sheetal,S.p.dir,S.p.step)});
+  drawables.sort((a,b)=>a.y-b.y).forEach(d=>d.f());
+  // HUD
+  px(0,0,W,MY,"#000");
+  const names={india:"CHANDIGARH, INDIA",usa:"THE UNITED STATES",home:"HOME, YEARS LATER"};
+  text(names[S.area],8,8,"#f2a93b",18);
+  const left=S.quests.filter(x=>!x.done).length;
+  text(left?`QUESTS ${S.quests.length-left}/${S.quests.length}`:"ALL DONE",W-8,8,"#8f8aa3",16,"right");
+  px(0,MY-2,W,2,"#f1ead8");
+  // quest list under the map
+  const open=S.quests.filter(x=>!x.done).slice(0,2);
+  open.forEach((x,i)=>{const t=wrap("★ "+x.text,W-24)[0];text(t,12,MY+S.map.length*T+4+i*18,"#f1ead8",16);});
+  // area title banner
+  if(S.flags.areaTitle>0){S.flags.areaTitle--;}
+}
+function drawDialog(){
+  const d=S.dialog;if(!d)return;const L=curLine();if(!L||L.fn)return;
+  const y=H-92;box(8,y,W-16,84);
+  if(L.choice){
+    text("Choose:",22,y+8,"#8f8aa3");
+    L.choice.forEach((c,i)=>{const sel=i===d.sel;text((sel?"♥ ":"  ")+c,22,y+26+i*17,sel?"#f2a93b":"#f1ead8");});
+    return;}
+  const who=whoOf(L),body=textOf(L);
+  let tx=20;
+  if(who){text(who.toUpperCase(),20,y+8,who==="Sheetal"?"#f2a93b":"#8fc2ff");}
+  const lines=wrap(body.slice(0,Math.floor(d.shown)),W-48);
+  lines.slice(0,4).forEach((l,i)=>text(l,tx,y+(who?26:12)+i*16,who==="Sheetal"?"#fff4dc":"#f1ead8"));
+  if(d.shown>=body.length&&Math.floor(S.t/20)%2)text("▼",W-28,y+66,"#f2a93b");
+}
+function drawCut(){
+  px(0,0,W,H,"#000");const c=S.cut,L=c.lines[c.i];if(!L)return;
+  const who=whoOf(L),body=textOf(L);
+  const lines=wrap(body.slice(0,Math.floor(c.shown)),W-80);
+  const top=H/2-lines.length*10-(who?12:0);
+  if(who)text("— "+who.toUpperCase()+" —",W/2,top-4,"#f2a93b",16,"center");
+  lines.forEach((l,i)=>text(l,W/2,top+(who?18:0)+i*20,who?"#fff4dc":"#f1ead8",18,"center"));
+  if(c.shown>=body.length&&Math.floor(S.t/20)%2)text("▼",W/2,H-30,"#f2a93b",16,"center");
+}
+function drawTitle(){
+  px(0,0,W,H,"#000");
+  // little airmail stripe
+  for(let i=0;i<W;i+=24){px(i,0,12,6,"#c8323c");px(i+12,0,12,6,"#2a4fa3");px(i,H-6,12,6,"#2a4fa3");px(i+12,H-6,12,6,"#c8323c");}
+  text("Moving",W/2,58,"#f1ead8",36,"center");
+  text("",W/2,92,"#f2a93b",36,"center");
+  drawPerson(W/2-24,148,PEOPLE.sheetal,"down",Math.floor(S.t/16)%4===1?1:0);
+  drawItem("suitcase",W/2+6,152,S.t);
+  text("by Amay Bhardwaj",W/2,182,"#8f8aa3",16,"center");
+  text("",W/2,198,"#8f8aa3",16,"center");
+  if(Math.floor(S.t/30)%2)text("Tap to start",W/2,236,"#f1ead8",18,"center");
+}
+function drawEnd(){
+  px(0,0,W,H,"#000");
+  text("THE END",W/2,34,"#f2a93b",34,"center");
+  const L=["Based on an oral history interview with Sheetal,","who moved from Chandigarh to the U.S. with her family.","","Quoted lines are her words, lightly edited.","Letters, job ads, and some scenes are imagined","for the game.","","Inspired in part by Venba (Visai Games)."];
+  L.forEach((l,i)=>text(l,W/2,84+i*17,"#f1ead8",16,"center"));
+  if(Math.floor(S.t/30)%2)text("Press Z / Enter, or tap A, to play again",W/2,H-36,"#8f8aa3",16,"center");
+}
+function confettiBurst(){for(let i=0;i<80;i++)S.confetti.push({x:Math.random()*W,y:-Math.random()*60,vx:(Math.random()-.5)*1.2,vy:1+Math.random()*1.8,c:["#f2a93b","#c8323c","#2a4fa3","#4cc2b7"][i%4]});}
+function drawConfetti(){S.confetti=S.confetti.filter(p=>p.y<H);for(const p of S.confetti){p.x+=p.vx;p.y+=p.vy;px(p.x,p.y,3,4,p.c);}}
+
+/* ================= LOOP ================= */
+function frame(){
+  S.t++;
+  if(S.mode==="title"){drawTitle();if(pressed.ok){S.mode="map";enter("india");}}
+  else if(S.mode==="map"){
+    if(S.dialog)stepDialog();else updateMap();
+    drawMap();drawDialog();drawConfetti();}
+  else if(S.mode==="cut"){stepCut();if(S.mode==="cut")drawCut();}
+  else if(S.mode==="end"){drawEnd();if(pressed.ok){S=freshState();}}
+  for(const k in pressed)pressed[k]=false;
+  requestAnimationFrame(frame);
+}
+(document.fonts&&document.fonts.load?document.fonts.load(`16px ${FONT}`).catch(()=>{}):Promise.resolve()).finally(()=>requestAnimationFrame(frame));
+</script>
+</body>
+</html>
